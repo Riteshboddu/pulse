@@ -1,0 +1,31 @@
+# Adds the RouteForge bridge. Start RouteForge first (its compose project creates the
+# "routeforge_default" network and Kafka), then from this folder:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.routeforge.yml up -d --build
+#   curl localhost:7100/forecast
+#
+# BACKFILL_DAYS writes SYNTHETIC history for each new zone so there is a daily pattern to
+# forecast in a demo (RouteForge's simulator has only run for minutes). Set it to 0 for real data.
+services:
+  pulse-bridge:
+    build:
+      context: .
+      dockerfile: ${PULSE_DOCKERFILE:-Dockerfile}
+      args: { MODULE: routeforge-bridge }
+    image: pulse/bridge:latest
+    restart: unless-stopped
+    depends_on: [pulse-1, pulse-2, pulse-3]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:29092
+      PULSE_URLS: http://pulse-1:7001,http://pulse-2:7002,http://pulse-3:7003
+      BACKFILL_DAYS: ${BACKFILL_DAYS:-14}
+      FORECAST_EVERY_S: "60"
+      FORECAST_QUERY: "FORECAST sum(orders) FROM zone_* NEXT 2h STEP 15m SEASON 1d TRAINING 7d"
+      JAVA_TOOL_OPTIONS: "-Xmx256m"
+    ports: ["7100:7100"]
+    networks: [default, routeforge]
+
+networks:
+  routeforge:
+    external: true
+    name: routeforge_default

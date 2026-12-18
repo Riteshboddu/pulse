@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pulse console</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 0; background: #f6f7f9; color: #1d2330; }
+  header { background: #1d2330; color: #fff; padding: 12px 20px; display: flex; gap: 16px; align-items: baseline; }
+  header h1 { font-size: 18px; margin: 0; }
+  header span { opacity: .7; font-size: 13px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px 20px; }
+  textarea { width: 100%; box-sizing: border-box; height: 70px; font: 13px ui-monospace, monospace; padding: 8px; border: 1px solid #c9ced8; border-radius: 6px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 12px; }
+  button { border: 1px solid #c9ced8; background: #fff; border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
+  button.primary { background: #2f6fde; color: #fff; border-color: #2f6fde; }
+  canvas { width: 100%; height: 300px; background: #fff; border: 1px solid #e1e4ea; border-radius: 6px; }
+  pre { background: #fff; border: 1px solid #e1e4ea; border-radius: 6px; padding: 10px; max-height: 360px; overflow: auto; font-size: 12px; }
+  .meta { color: #5b6475; font-size: 13px; margin: 6px 0; }
+  .err { color: #b3261e; }
+</style>
+</head>
+<body>
+<header><h1>Pulse</h1><span id="node">distributed time-series database</span></header>
+<main>
+  <textarea id="q">SELECT sum(orders) FROM zone_* WHERE time > now() - 2d GROUP BY 1h</textarea>
+  <div class="row">
+    <button class="primary" id="run">Run (Ctrl+Enter)</button>
+    <button data-q="SHOW SERIES">Show series</button>
+    <button data-q="SELECT sum(orders) FROM zone_* WHERE time > now() - 2d GROUP BY 1h">Hourly orders</button>
+    <button data-q="FORECAST sum(orders) FROM zone_* NEXT 12h STEP 1h SEASON 1d TRAINING 14d">Forecast all zones</button>
+    <button data-q="FORECAST sum(orders) FROM zone_* NEXT 12h STEP 1h SEASON 1d TRAINING 14d MODEL naive">Naive baseline</button>
+    <button id="cluster">Cluster status</button>
+  </div>
+  <div class="meta" id="meta"></div>
+  <canvas id="chart" width="1100" height="300"></canvas>
+  <pre id="out"></pre>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const COLORS = ['#2f6fde', '#d9822b', '#2e9e6a', '#9b51e0', '#c23b3b', '#1b998b', '#7a5c3e', '#e0569b'];
+
+async function run() {
+  const q = $('q').value;
+  $('meta').textContent = 'running...';
+  const res = await fetch('/query', { method: 'POST', body: q });
+  const json = await res.json();
+  $('out').textContent = JSON.stringify(json, null, 2).slice(0, 200000);
+  if (!res.ok) { $('meta').innerHTML = '<span class="err">' + json.error + '</span>'; clear(); return; }
+  const nodes = json.nodes ? Object.entries(json.nodes).map(([n, i]) => n + ': ' + i.series + ' series, ' + i.node_ms + ' ms').join(' | ') : '';
+  $('meta').textContent = json.type + ' in ' + json.took_ms + ' ms' + (nodes ? '  ·  ' + nodes : '') + (json.errors ? '  ·  ' + json.errors.join('; ') : '');
+  draw(json);
+}
+
+function clear() { const c = $('chart').getContext('2d'); c.clearRect(0, 0, 1100, 300); }
+
+function draw(json) {
+  clear();
+  const lines = [];
+  if (json.type === 'select') (json.series || []).slice(0, 8).forEach(s => lines.push({ name: s.series, rows: s.rows }));
+  if (json.type === 'forecast') (json.series || []).filter(s => !s.error).slice(0, 8).forEach(s => lines.push({ name: s.series + ' (forecast)', rows: s.forecast }));
+  const all = lines.flatMap(l => l.rows).filter(r => r[1] !== null);
+  if (all.length < 2) return;
+  const c = $('chart').getContext('2d'), W = 1100, H = 300, P = 40;
+  const t0 = Math.min(...all.map(r => r[0])), t1 = Math.max(...all.map(r => r[0]));
+  const v0 = Math.min(0, ...all.map(r => r[1])), v1 = Math.max(...all.map(r => r[1]));
+  const x = t => P + (W - 2 * P) * (t - t0) / Math.max(1, t1 - t0);
+  const y = v => H - P + (P * 2 - H) * (v - v0) / Math.max(1e-9, v1 - v0);
+  c.strokeStyle = '#e1e4ea'; c.fillStyle = '#5b6475'; c.font = '11px system-ui';
+  for (let i = 0; i <= 4; i++) { const v = v0 + (v1 - v0) * i / 4; c.beginPath(); c.moveTo(P, y(v)); c.lineTo(W - P, y(v)); c.stroke(); c.fillText(v.toFixed(1), 4, y(v) + 4); }
+  c.fillText(new Date(t0).toISOString().slice(0, 16), P, H - 12);
+  c.fillText(new Date(t1).toISOString().slice(0, 16), W - P - 100, H - 12);
+  lines.forEach((l, i) => {
+    c.strokeStyle = COLORS[i % COLORS.length]; c.lineWidth = 1.5; c.beginPath();
+    l.rows.forEach((r, j) => j ? c.lineTo(x(r[0]), y(r[1])) : c.moveTo(x(r[0]), y(r[1])));
+    c.stroke(); c.fillStyle = c.strokeStyle; c.fillText(l.name, P + 8, P - 20 + 13 * i);
+  });
+}
+
+$('run').onclick = run;
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) run(); });
+document.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { $('q').value = b.dataset.q; run(); });
+$('cluster').onclick = async () => { const r = await fetch('/cluster'); $('out').textContent = await r.text(); $('meta').textContent = 'cluster status'; clear(); };
+fetch('/cluster').then(r => r.json()).then(j => $('node').textContent = 'node ' + j.node + ' · rf=' + j.replication_factor + ' · ' + Object.entries(j.membership).map(([k, v]) => k + ' ' + v).join(', '));
+</script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+# Pulse, a 3-node cluster on one machine.
+#
+#   docker compose up -d --build                      3 nodes on ports 7001-7003 (console: http://localhost:7001)
+#   docker compose --profile solo up -d pulse-solo    1 extra single-node "cluster" on 7000, for 1-vs-3 comparisons
+#   docker compose --profile monitoring up -d         + Prometheus on 9091 (9090 is RouteForge's)
+#   docker compose stop pulse-2                       kill a node; reads and writes keep working
+#
+# With RouteForge running too:  docker compose -f docker-compose.yml -f docker-compose.routeforge.yml up -d --build
+#
+# Each node is capped at PULSE_CPUS cores (default 2) so the single-node vs 3-node comparison
+# is fair on one machine. Memory: ~3 x 600 MB.
+
+x-node: &node
+  build:
+    context: .
+    dockerfile: ${PULSE_DOCKERFILE:-Dockerfile}
+    args: { MODULE: pulse-server }
+  image: pulse/node:latest
+  restart: unless-stopped
+  cpus: ${PULSE_CPUS:-2}
+  mem_limit: 768m
+
+x-env: &env
+  PULSE_PEERS: pulse-1=http://pulse-1:7001,pulse-2=http://pulse-2:7002,pulse-3=http://pulse-3:7003
+  PULSE_REPLICATION: "2"
+  PULSE_FSYNC: ${PULSE_FSYNC:-always}
+  PULSE_READ_MODE: ${PULSE_READ_MODE:-all}
+  PULSE_FORECAST_THREADS: ${PULSE_CPUS:-2}
+  PULSE_DATA_DIR: /data
+  JAVA_TOOL_OPTIONS: "-Xmx512m"
+
+services:
+  pulse-1:
+    <<: *node
+    environment: { <<: *env, PULSE_NODE_ID: pulse-1, PULSE_PORT: "7001" }
+    ports: ["7001:7001"]
+    volumes: ["pulse1:/data"]
+
+  pulse-2:
+    <<: *node
+    environment: { <<: *env, PULSE_NODE_ID: pulse-2, PULSE_PORT: "7002" }
+    ports: ["7002:7002"]
+    volumes: ["pulse2:/data"]
+
+  pulse-3:
+    <<: *node
+    environment: { <<: *env, PULSE_NODE_ID: pulse-3, PULSE_PORT: "7003" }
+    ports: ["7003:7003"]
+    volumes: ["pulse3:/data"]
+
+  # A one-node cluster with the same CPU cap, for scripts/speedup.sh and single-node write numbers.
+  pulse-solo:
+    <<: *node
+    profiles: ["solo"]
+    environment:
+      PULSE_NODE_ID: solo
+      PULSE_PORT: "7000"
+      PULSE_PEERS: ""
+      PULSE_REPLICATION: "1"
+      PULSE_FSYNC: ${PULSE_FSYNC:-always}
+      PULSE_FORECAST_THREADS: ${PULSE_CPUS:-2}
+      PULSE_DATA_DIR: /data
+      JAVA_TOOL_OPTIONS: "-Xmx512m"
+    ports: ["7000:7000"]
+    volumes: ["pulsesolo:/data"]
+
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v2.55.1
+    volumes: ["./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9091:9090"]
+
+volumes:
+  pulse1:
+  pulse2:
+  pulse3:
+  pulsesolo:

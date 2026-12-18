@@ -1,0 +1,10 @@
+# Same runtime image, but from jars you already built on your machine. Use it on a small
+# EC2 instance (1 GB RAM is too little to run Gradle comfortably) or to skip the in-Docker build:
+#   ./gradlew :pulse-server:fatJar :routeforge-bridge:fatJar
+#   PULSE_DOCKERFILE=Dockerfile.prebuilt docker compose up -d --build
+FROM eclipse-temurin:21-jre
+ARG MODULE=pulse-server
+RUN useradd --system --uid 1001 app && mkdir /data && chown app /data
+USER app
+COPY ${MODULE}/build/libs/*.jar /app.jar
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/app.jar"]
